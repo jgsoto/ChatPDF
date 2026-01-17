@@ -292,29 +292,21 @@ uploaded_file = st.file_uploader("Sube un documento (pdf, txt, csv, xlsx, docx)"
 
 selected_columns = []
 
-if uploaded_file and uploaded_file.type == "text/csv":
-    df_preview = pd.read_csv(uploaded_file)
+selected_columns = []
 
-    selected_columns = st.multiselect(
-        "Selecciona las columnas de texto",
-        df_preview.columns.tolist()
-    )
-    
-    uploaded_file.seek(0)
-    
 if uploaded_file and uploaded_file.type in [
     "text/csv",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ]:
-    df_preview = (
-        pd.read_csv(uploaded_file)
-        if uploaded_file.type == "text/csv"
-        else pd.read_excel(uploaded_file)
-    )
+    if uploaded_file.type == "text/csv":
+        df_preview = pd.read_csv(uploaded_file)
+    else:
+        df_preview = pd.read_excel(uploaded_file)
 
     selected_columns = st.multiselect(
         "Selecciona las columnas de texto",
-        df_preview.columns.tolist()
+        df_preview.columns.tolist(),
+        key="text_columns_selector"
     )
 
     uploaded_file.seek(0)
