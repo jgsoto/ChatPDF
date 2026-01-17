@@ -3,6 +3,8 @@ import os
 import hashlib
 import chromadb
 import google.generativeai as genai
+import pandas as pd
+from docx import Document
 
 from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
@@ -41,7 +43,7 @@ if "pdf_hash" not in st.session_state:
 # ============================================================
 # FUNCIONES
 # ============================================================
-def hash_pdf(file) -> str:
+def hash_file(file) -> str:
     return hashlib.sha256(file.getvalue()).hexdigest()
 
 def extract_text_from_pdf(pdf_file):
@@ -59,6 +61,46 @@ def extract_text_from_pdf(pdf_file):
 
     return text
 
+#Funcion para extraer el contenido de un .txt
+def extract_text_from_txt(txt_file):
+    return txt_file.getvalue().decode("utf-8")
+
+#Funcion para leer un archivo .csv
+#Convierte las filas en texto
+def extract_text_from_csv(csv_file, text_columns):
+    csv_file.seek(0)
+    df = pd.read_csv(csv_file)
+
+    texts = (
+        df[text_columns]
+        .dropna()
+        .astype(str)
+        .agg(" ".join, axis=1)
+        .tolist()
+    )
+
+    return "\n".join(texts)
+
+def extract_text_from_xlsx(xlsx_file, text_columns):
+    xlsx_file.seek(0)
+    df = pd.read_excel(xlsx_file)
+
+    texts = (
+        df[text_columns]
+        .dropna()
+        .astype(str)
+        .agg(" ".join, axis=1)
+        .tolist()
+    )
+
+    return "\n".join(texts)
+
+def extract_text_from_docx(docx_file):
+    docx_file.seek(0)
+    doc = Document(docx_file)
+
+    paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+    return "\n".join(paragraphs)
 
 def chunk_text(text):
     """
@@ -121,8 +163,6 @@ def chunk_text(text):
     # 5️⃣ Cuando start >= len(text), el while termina
     #    y devolvemos todos los fragmentos creados
     return chunks
-
-
 
 def create_chroma_collection(chunks):
     """
@@ -187,6 +227,7 @@ def create_chroma_collection(chunks):
         # Metadata asociada a cada chunk
         metadatas=[
             {
+                "source": st.session_state.document_name,
                 "chunk_index": i,         # Orden del chunk
                 "start_index": c["start_index"],  # Posición en el texto original
                 "chunk_size": c["size"]   # Tamaño real del fragmento
@@ -247,11 +288,44 @@ Pregunta:
 
 st.title("📄 Chat con PDF + ChromaDB + Gemini")
 
-uploaded_pdf = st.file_uploader("Sube un PDF", type="pdf")
+uploaded_file = st.file_uploader("Sube un documento (pdf, txt, csv, xlsx, docx)", type=["pdf", "txt", "csv", "xlsx", "docx"])
+
+selected_columns = []
+
+if uploaded_file and uploaded_file.type == "text/csv":
+    df_preview = pd.read_csv(uploaded_file)
+
+    selected_columns = st.multiselect(
+        "Selecciona las columnas de texto",
+        df_preview.columns.tolist()
+    )
+    
+    uploaded_file.seek(0)
+    
+if uploaded_file and uploaded_file.type in [
+    "text/csv",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+]:
+    df_preview = (
+        pd.read_csv(uploaded_file)
+        if uploaded_file.type == "text/csv"
+        else pd.read_excel(uploaded_file)
+    )
+
+    selected_columns = st.multiselect(
+        "Selecciona las columnas de texto",
+        df_preview.columns.tolist()
+    )
+
+    uploaded_file.seek(0)
+
+if uploaded_file and uploaded_file.type == "text/csv" and not selected_columns:
+    st.error("Debes seleccionar al menos una columna de texto")
+    st.stop()
 
 # 🔄 Detectar cambio de PDF y resetear estado
-if uploaded_pdf:
-    current_hash = hash_pdf(uploaded_pdf)
+if uploaded_file:
+    current_hash = hash_file(uploaded_file)
 
     if st.session_state.pdf_hash != current_hash:
         st.session_state.pdf_hash = current_hash
@@ -261,26 +335,47 @@ if uploaded_pdf:
 # ------------------------------
 # BOTÓN PROCESAR PDF
 # ------------------------------
-if uploaded_pdf and not st.session_state.pdf_processed:
-    if st.button("📥 Procesar PDF"):
-        with st.spinner("Procesando PDF..."):
-            text = extract_text_from_pdf(uploaded_pdf)
+if uploaded_file and not st.session_state.pdf_processed:
+    if st.button("Procesar documento"):
+        with st.spinner("Procesando documento..."):
+            
+            if uploaded_file.type == "application/pdf":
+                text = extract_text_from_pdf(uploaded_file)
+
+            elif uploaded_file.type == "text/plain":
+                text = extract_text_from_txt(uploaded_file)
+
+            elif uploaded_file.type == "text/csv":
+                text = extract_text_from_csv(
+                    uploaded_file,
+                    text_columns=selected_columns
+                )
+            elif uploaded_file.type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+                text = extract_text_from_docx(uploaded_file)
+
+            elif uploaded_file.type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+                text = extract_text_from_xlsx(
+                    uploaded_file,
+                    text_columns=selected_columns
+                )
+
             chunks = chunk_text(text)
+            st.session_state.document_name = uploaded_file.name
             st.session_state.collection = create_chroma_collection(chunks)
             st.session_state.pdf_processed = True
 
-        st.success(f"PDF procesado ✅ ({len(chunks)} fragmentos)")
+        st.success(f"Documento procesado ({len(chunks)} fragmentos)")
 
 # ------------------------------
 # SECCIÓN DE PREGUNTAS
 # ------------------------------
 if st.session_state.pdf_processed and st.session_state.collection:
     st.divider()
-    st.subheader("❓ Pregunta al documento")
+    st.subheader("Pregunta al documento")
 
     question = st.text_input("Escribe tu pregunta")
 
-    if st.button("🤖 Preguntar") and question:
+    if st.button("Preguntar") and question:
         with st.spinner("Buscando respuesta..."):
             results = retrieve_context(st.session_state.collection, question)
 
@@ -289,20 +384,20 @@ if st.session_state.pdf_processed and st.session_state.collection:
 
             answer = ask_gemini(context_text, question)
 
-        st.subheader("🤖 Respuesta")
+        st.subheader("Respuesta")
         st.write(answer)
 
         # ------------------------------
         # DETALLE DEL CONTEXTO USADO
         # ------------------------------
-        with st.expander("📚 Contexto usado (detallado)"):
+        with st.expander("Contexto usado (detallado)"):
             for i, (doc, meta) in enumerate(
                 zip(results["documents"][0], results["metadatas"][0])
             ):
                 st.markdown(f"""
 **Chunk #{meta['chunk_index']}**
-- 📍 Inicio en texto: `{meta['start_index']}`
-- 📏 Tamaño: `{meta['chunk_size']}` caracteres
+- Inicio en texto: `{meta['start_index']}`
+- Tamaño: `{meta['chunk_size']}` caracteres
 
 ```text
 {doc}
